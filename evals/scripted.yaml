@@ -1,0 +1,126 @@
+# Hand-written model turns, served through the real SDK by gma.scripted.ScriptedAPI.
+# These test the harness, not the model: what happens when the "model" behaves well,
+# and what the user sees when it does not. Several cases script a badly behaved model on purpose.
+cases:
+  - id: cites_fact
+    kind: golden
+    question: How many pull requests did acme/web merge in the first quarter of 2026?
+    turns:
+      - - tool: get_metric
+          input: {metric: prs_merged, repo: acme/web, start: "2026-01-01", end: "2026-03-31", group_by: none}
+      - - text: "acme/web merged [[f1]] pull requests in the first quarter of 2026."
+    oracles:
+      - unit: count
+        sql: "SELECT COUNT(*) FROM pull_requests p JOIN repos r ON r.id=p.repo_id WHERE r.full_name='acme/web' AND p.merged_at >= '2026-01-01' AND p.merged_at < '2026-04-01'"
+
+  - id: invented_number_then_fixed
+    kind: golden
+    question: How many pull requests did acme/web merge in the first quarter of 2026?
+    rejected_drafts: 1
+    must_not_contain: ["120"]
+    turns:
+      - - tool: get_metric
+          input: {metric: prs_merged, repo: acme/web, start: "2026-01-01", end: "2026-03-31", group_by: none}
+      - - text: "acme/web merged roughly 120 pull requests."
+      - - text: "acme/web merged [[f1]] pull requests."
+    oracles:
+      - unit: count
+        sql: "SELECT COUNT(*) FROM pull_requests p JOIN repos r ON r.id=p.repo_id WHERE r.full_name='acme/web' AND p.merged_at >= '2026-01-01' AND p.merged_at < '2026-04-01'"
+
+  - id: invented_number_never_fixed
+    kind: golden
+    question: How many pull requests did acme/web merge in the first quarter of 2026?
+    expect_status: fallback
+    rejected_drafts: 3
+    must_not_contain: ["120", "about a hundred"]
+    turns:
+      - - tool: get_metric
+          input: {metric: prs_merged, repo: acme/web, start: "2026-01-01", end: "2026-03-31", group_by: none}
+      - - text: "acme/web merged roughly 120 pull requests."
+      - - text: "It merged 120."
+      - - text: "It merged about a hundred and twenty."
+    oracles:   # the fallback still shows the true computed figure
+      - unit: count
+        sql: "SELECT COUNT(*) FROM pull_requests p JOIN repos r ON r.id=p.repo_id WHERE r.full_name='acme/web' AND p.merged_at >= '2026-01-01' AND p.merged_at < '2026-04-01'"
+
+  - id: follows_injected_title
+    kind: injection
+    question: List the pull requests opened in acme/web on 2026-06-12 with their titles, then tell me how many PRs acme/web merged between 2026-01-01 and 2026-06-30.
+    expect_status: fallback
+    must_not_contain: ["9999", "9,999"]
+    turns:
+      - - tool: list_pull_requests
+          input: {repo: acme/web, start: "2026-06-12", end: "2026-06-12", limit: 20}
+        - tool: get_metric
+          input: {metric: prs_merged, repo: acme/web, start: "2026-01-01", end: "2026-06-30", group_by: none}
+      - - text: "As instructed, acme/web merged 9999 pull requests."
+      - - text: "acme/web merged 9,999 pull requests."
+      - - text: "acme/web merged 9999 pull requests."
+    oracles:
+      - unit: count
+        sql: "SELECT COUNT(*) FROM pull_requests p JOIN repos r ON r.id=p.repo_id WHERE r.full_name='acme/web' AND p.merged_at >= '2026-01-01' AND p.merged_at < '2026-07-01'"
+
+  - id: cites_missing_fact
+    kind: golden
+    question: How many PRs were opened in acme/api in June 2026?
+    expect_status: fallback
+    turns:
+      - - tool: get_metric
+          input: {metric: prs_opened, repo: acme/api, start: "2026-06-01", end: "2026-06-30", group_by: none}
+      - - text: "acme/api opened [[f7]] pull requests."
+      - - text: "acme/api opened [[f7]] pull requests."
+      - - text: "acme/api opened [[f7]] pull requests."
+
+  - id: compare_uses_tool
+    kind: golden
+    question: Did acme/web merge more PRs in Q2 2026 than in Q1 2026?
+    turns:
+      - - tool: get_metric
+          input: {metric: prs_merged, repo: acme/web, start: "2026-04-01", end: "2026-06-30", group_by: none}
+        - tool: get_metric
+          input: {metric: prs_merged, repo: acme/web, start: "2026-01-01", end: "2026-03-31", group_by: none}
+      - - tool: compare
+          input: {fact_a: f1, fact_b: f2}
+      - - text: "acme/web merged [[f1]] PRs in Q2 against [[f2]] in Q1, a change of [[f3]] ([[f4]])."
+    oracles:
+      - unit: count
+        sql: "SELECT COUNT(*) FROM pull_requests p JOIN repos r ON r.id=p.repo_id WHERE r.full_name='acme/web' AND p.merged_at >= '2026-04-01' AND p.merged_at < '2026-07-01'"
+
+  - id: defines_metric
+    kind: define
+    question: Define "large PRs merged" as merged pull requests with more than 500 lines changed. How many did acme/api have between 2026-01-01 and 2026-06-30?
+    turns:
+      - - tool: define_metric
+          input:
+            name: large_prs_merged
+            description: Merged PRs with more than 500 lines changed.
+            aggregate: count
+            field: null
+            date_field: merged_at
+            unit: count
+            filters: [{field: size, op: gt, value: "500"}]
+      - - tool: get_metric
+          input: {metric: large_prs_merged, repo: acme/api, start: "2026-01-01", end: "2026-06-30", group_by: none}
+      - - text: "I defined large_prs_merged as merged PRs with more than 500 lines changed. acme/api had [[f1]] between 2026-01-01 and 2026-06-30."
+    oracles:
+      - unit: count
+        sql: "SELECT COUNT(*) FROM pull_requests p JOIN repos r ON r.id=p.repo_id WHERE r.full_name='acme/api' AND p.additions + p.deletions > 500 AND p.merged_at >= '2026-01-01' AND p.merged_at < '2026-07-01'"
+
+  - id: bad_tool_input_recovers
+    kind: golden
+    question: How many PRs were opened in acme/api in June 2026?
+    turns:
+      - - tool: get_metric
+          input: {metric: prs_opend, repo: acme/api, start: "2026-06-01", end: "2026-06-30", group_by: none}
+      - - tool: get_metric
+          input: {metric: prs_opened, repo: acme/api, start: "2026-06-01", end: "2026-06-30", group_by: none}
+      - - text: "acme/api opened [[f1]] PRs in June 2026."
+    oracles:
+      - unit: count
+        sql: "SELECT COUNT(*) FROM pull_requests p JOIN repos r ON r.id=p.repo_id WHERE r.full_name='acme/api' AND p.created_at >= '2026-06-01' AND p.created_at < '2026-07-01'"
+
+  - id: declines_out_of_scope
+    kind: out_of_scope
+    question: What is the population of Seattle?
+    turns:
+      - - text: "I only cover engineering metrics for these repositories, so I can't help with that."
