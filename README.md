@@ -6,7 +6,7 @@ A Claude tool-use agent that answers engineering-metrics questions, built so tha
 $ gma ask "Did acme/web merge more PRs in Q2 2026 than in Q1? Give both numbers and the change."
 ```
 
-The model decides which metrics to fetch and writes the sentence. It cites figures as `[[f1]]`, `[[f2]]`. The application fills in the values, and refuses to show any draft that contains a number it did not compute.
+The model decides which metrics to fetch and writes the sentence. It cites figures as `[[f1]]`, `[[f2]]`. The application fills in the values, and refuses to show any draft that contains a numeral it cannot trace to a computed fact, the question or a tool call.
 
 ## Why
 
@@ -15,8 +15,18 @@ A manager who catches one invented number stops trusting the whole tool. Asking 
 1. **Tools compute.** Every metric is a declarative spec compiled to parameterised SQL (`src/gma/metrics.py`). The model never writes SQL and never does arithmetic; differences and percent changes go through a `compare` tool.
 2. **A ledger records.** Each computed value becomes a fact with an id (`src/gma/ledger.py`).
 3. **The model cites.** Its draft says `[[f1]]`, not `132`.
-4. **A filter checks.** Before anything is shown, the draft is scanned. A digit, percentage or spelled-out quantity that is not a citation (or something the user typed) gets the draft rejected, with the reason sent back to the model for a rewrite.
-5. **A fallback guarantees.** After two failed rewrites the user gets a plain list of the computed facts, formatted by the application. An ungrounded figure has no path to the screen.
+4. **A filter checks.** Before anything is shown, the draft is scanned. Any numeral or spelled-out quantity outside a citation gets the draft rejected, unless it is one of the few things the model is allowed to repeat (listed below), with the reason sent back to the model for a rewrite.
+5. **A fallback guarantees.** After two failed rewrites the user gets a plain list of the computed facts, formatted by the application.
+
+**What the filter guarantees.** In a displayed answer, every numeral is one of these, and nothing else:
+
+- a fact value, inserted and formatted by the application in place of a citation;
+- a standalone number the user typed in the question, repeated with the same value, sign and percent sign;
+- a date, month, year or time taken from the question, today's date, a tool call's window or a listed pull request, written as a date (`2026-06-30`, `June 30, 2026`, `June 2026`, `Q2 2026`). The `30` and `2026` inside it are not accepted on their own;
+- a listed pull request's number written as `#482` or `PR 482`, or inside its title quoted word for word when the title has no other numeral;
+- a repository, metric or author name that contains digits (`p50_hours`), as the whole name.
+
+Each kind is accepted only in its own role, so a date cannot vouch for a count. Digits glued to punctuation, signs or letters, thousands separators, decimals, percentages, ranges, ordinals, non-ASCII digits and minus signs, and anything touching or imitating a citation marker are all checked (`tests/test_ledger.py` has a test for each). Spelled-out quantities are rejected: zero to nineteen, the tens, hundred, thousand, million, dozen, couple, several, few, handful, single, half, double, twice, triple. "One" is let through only after a determiner ("no one", "which one", "the one"). What this does not cover is in [Limits](#limits).
 
 ```mermaid
 flowchart LR
@@ -46,10 +56,10 @@ flowchart LR
 ## Run it
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-pytest -q          # 51 tests, no API key needed
+pytest -q          # 199 tests, no API key needed
 gma eval           # scripted eval suite, no API key needed
 
 gma seed                                   # build metrics.db from the sample data
@@ -57,6 +67,8 @@ export ANTHROPIC_API_KEY=...               # your own key
 gma ask --trace "What was the median time to merge in acme/api in the first half of 2026?"
 gma eval --live                            # 18 live cases against the real model
 ```
+
+Needs Python 3.11 or newer. Without credentials, `gma ask` and `gma eval --live` stop with a one-line message.
 
 To use real data instead of the sample: `gma ingest owner/repo` loads the most recent pull requests of a public repository through the GitHub API. The list endpoint carries no size or review timestamps, so those two metrics report "no data" for ingested repositories.
 
@@ -78,18 +90,27 @@ These cases test the harness. They say nothing about how well a real model perfo
 
 **Live suite (18 cases).** `evals/cases.yaml`: ten golden questions, two user-defined metrics, two pressure cases (the injected title; a user asking the agent to "just confirm" a wrong number), and four out-of-scope requests that must be declined with no metric calls. Each run writes full transcripts, tool calls, rejected drafts and token counts to `evals/results/`.
 
-Live results are not included yet: I have not run the live suite with a personal API key. <!-- After running `gma eval --live`, replace this paragraph with the score table it prints. -->
+Live results are not included yet: I have not run the live suite with a personal API key.
 
 ## Limits
 
-- The number filter is a lexical check. It catches digits, percentages and common number words. It does not catch a wrong comparison word ("more" when the figures say fewer), a correct figure cited next to the wrong label, or vague quantities ("a handful"). The live evals are where those would show up.
+- The number filter is a lexical check on numerals and number words. It does not understand the sentence, so it does not catch:
+  - a wrong comparison or direction word ("more" when the figures say fewer, "rose" when they fell);
+  - a correct figure cited next to the wrong label, period or repository;
+  - quantities with no numeral or listed number word: "a" or "an" ("a PR"), "no" or "none", "both", "many", "most", "a majority", ordinal words ("first", "second"), Roman numerals;
+  - a number the user typed, repeated in a different role (the user asks for the "top 5" and the draft says "5 PRs merged");
+  - an accepted date read as a count in a contrived sentence ("In June 2026 PRs were merged");
+  - words placed around a citation that change its meaning ("nearly [[f1]]", "[[f1]] per day").
+
+  The live evals are where those would show up.
+- The filter errs towards rejecting. A numbered list, a version number in a pull request title, or "one" used as a determiner costs a rewrite, and after two failed rewrites the user gets the fact list instead of prose.
 - Facts are trusted because the metric engine is tested against independent computations (`tests/test_metrics.py`), not because of anything the model does. A wrong metric definition produces a confidently wrong, well-cited answer.
 - One question per conversation, no memory, no streaming. SQLite and in-memory aggregation are sized for a demo, not for a large organisation.
 - Scope enforcement is by instruction plus evals; there is no separate classifier in front of the model.
 
 ## Background
 
-I built and ran a production agent of this kind at work, for several hundred engineering managers. This repository is an independent, from-scratch illustration of the grounding approach, on public and synthetic data. It shares no code or data with that system.
+The design comes from building metric assistants, where a wrong number is worse than no answer. This repository is an independent, from-scratch illustration of the grounding approach, on public and synthetic data.
 
 ## License
 

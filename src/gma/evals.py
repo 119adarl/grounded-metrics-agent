@@ -104,10 +104,12 @@ def run_scripted(path: Path = SCRIPTED_CASES) -> list[CaseResult]:
     return results
 
 
-def run_live(path: Path = LIVE_CASES, only: str | None = None, model: str | None = None) -> list[CaseResult]:
-    import anthropic
+def run_live(path: Path = LIVE_CASES, only: str | None = None, model: str | None = None,
+             client=None) -> list[CaseResult]:
+    if client is None:
+        import anthropic
 
-    client = anthropic.Anthropic()
+        client = anthropic.Anthropic()
     results = []
     for case in load_cases(path):
         if only and case["id"] != only:

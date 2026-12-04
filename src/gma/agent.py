@@ -23,7 +23,9 @@ yourself. Wherever a figure belongs in your answer, write its citation, for exam
 [[f1]] pull requests." The application replaces each citation with the stored value and its unit, so do not \
 add units after a citation. A draft that contains any digit or spelled-out quantity that did not come from a \
 citation is rejected before the user sees it, because a manager may act on these figures and one invented \
-number destroys trust in all of them. You may repeat dates and numbers that the user wrote.
+number destroys trust in all of them. You may repeat a number the user wrote. Dates are allowed when they \
+come from the question or a tool call: write them as YYYY-MM-DD or with the month name ("June 2026", \
+"Q2 2026"), never as a bare year or day. Refer to a pull request as #number.
 
 If you need a difference or a percent change, call the compare tool; do not do arithmetic. If a figure is \
 not available from the tools, say so plainly instead of estimating.
@@ -91,7 +93,8 @@ class Agent:
 
     def ask(self, question: str) -> Answer:
         ledger = Ledger()
-        ledger.allow(question, self.today.isoformat())
+        ledger.allow(question)
+        ledger.allow_dates(self.today.isoformat())
         ctx = ToolContext(self.conn, ledger)
         # The date goes in the user turn, not the system prompt, so the system prompt stays cacheable.
         messages: list = [{"role": "user", "content": f"Today is {self.today.isoformat()}.\n\n{question}"}]

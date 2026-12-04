@@ -9,6 +9,17 @@ from pathlib import Path
 from . import db, evals, seed
 
 DEFAULT_DB = Path("metrics.db")
+NO_CREDENTIALS = "No Anthropic credentials found. Set ANTHROPIC_API_KEY or run `ant auth login`."
+
+
+def _client():
+    """The SDK client, or None if no credentials are configured (the SDK itself raises a bare TypeError)."""
+    import anthropic
+
+    client = anthropic.Anthropic()
+    if client.api_key is None and client.auth_token is None and getattr(client, "credentials", None) is None:
+        return None
+    return client
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -46,8 +57,12 @@ def main(argv: list[str] | None = None) -> int:
         if not Path(args.db).exists():
             print(f"{args.db} not found; run `gma seed` or `gma ingest owner/repo` first", file=sys.stderr)
             return 2
+        client = _client()
+        if client is None:
+            print(NO_CREDENTIALS, file=sys.stderr)
+            return 2
         try:
-            answer = Agent(anthropic.Anthropic(), db.connect(args.db)).ask(args.question)
+            answer = Agent(client, db.connect(args.db)).ask(args.question)
         except anthropic.AuthenticationError:
             print("No valid Anthropic credentials. Set ANTHROPIC_API_KEY or run `ant auth login`.", file=sys.stderr)
             return 2
@@ -71,7 +86,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "eval":
-        results = evals.run_live(only=args.only, model=args.model) if args.live else evals.run_scripted()
+        if args.live:
+            client = _client()
+            if client is None:
+                print(NO_CREDENTIALS, file=sys.stderr)
+                return 2
+            results = evals.run_live(only=args.only, model=args.model, client=client)
+        else:
+            results = evals.run_scripted()
         print(evals.report(results))
         print(f"\nfull transcripts: {evals.save(results, 'live' if args.live else 'scripted')}")
         return 0 if all(r.passed for r in results) else 1

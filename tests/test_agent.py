@@ -71,3 +71,33 @@ def test_every_tool_schema_is_strict():
         assert tool["strict"] is True
         assert schema["additionalProperties"] is False
         assert set(schema["required"]) == set(schema["properties"])
+
+
+LIST = {"tool": "list_pull_requests", "input": {"repo": "acme/web", "start": "2026-06-11", "end": "2026-06-11",
+                                                "limit": 20}}
+
+
+def listed_pull_request():
+    return evals.fresh_db().execute(
+        "SELECT number, title FROM pr_facts WHERE repo = 'acme/web' AND substr(created_at, 1, 10) = '2026-06-11'"
+        " AND title LIKE 'Change %' LIMIT 1").fetchone()
+
+
+def test_pull_requests_can_be_listed_by_reference_and_title():
+    pr = listed_pull_request()
+    _, answer = run([[LIST], [{"text": f"#{pr['number']} \"{pr['title']}\", opened 2026-06-11."}]],
+                    question="List the PRs opened in acme/web on 2026-06-11.")
+    assert answer.status == "grounded" and pr["title"] in answer.text
+
+
+def test_pull_request_number_cannot_pose_as_a_count():
+    pr = listed_pull_request()
+    _, answer = run([[LIST]] + [[{"text": f"acme/web merged {pr['number']} pull requests."}]] * 3,
+                    question="List the PRs opened in acme/web on 2026-06-11.")
+    assert answer.status == "fallback" and len(answer.rejected_drafts) == 3
+
+
+def test_tool_arguments_chosen_by_the_model_do_not_vouch_for_numbers():
+    window = {**GET, "input": {**GET["input"], "start": "2026-01-20", "end": "2026-03-25"}}
+    _, answer = run([[window], [{"text": "Merged 20."}], [{"text": "Merged 25."}], [{"text": "Merged 2026."}]])
+    assert answer.status == "fallback" and len(answer.rejected_drafts) == 3

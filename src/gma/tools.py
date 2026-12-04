@@ -117,11 +117,12 @@ def _dispatch(ctx: ToolContext, name: str, args: dict) -> dict:
     conn, ledger = ctx.conn, ctx.ledger
     if name == "list_repos":
         names = repo_names(conn)
-        ledger.allow(*names)
+        ledger.allow_names(*names)
         return {"repos": names}
 
     if name == "list_metrics":
         specs = metrics.all_metrics(conn)
+        ledger.allow_names(*specs)
         return {"metrics": [{"name": s.name, "description": s.description, "unit": s.unit,
                              "custom": s.name not in metrics.BUILTIN} for s in specs.values()]}
 
@@ -132,11 +133,14 @@ def _dispatch(ctx: ToolContext, name: str, args: dict) -> dict:
             raise metrics.MetricError(f"unknown metric {args['metric']!r}; call list_metrics")
         results = metrics.compute(conn, spec, repo=args["repo"], start=args["start"], end=args["end"],
                                   group_by=args["group_by"])
-        ledger.allow(args["start"], args["end"], args["repo"] or "")
+        # Dates are accepted back only as dates and names only as whole names, so neither can
+        # vouch for a bare number in the answer.
+        ledger.allow_dates(args["start"], args["end"])
+        ledger.allow_names(spec.name, args["repo"])
         facts = []
         for r in results:
             if r.group:
-                ledger.allow(r.group)
+                (ledger.allow_dates if args["group_by"] == "month" else ledger.allow_names)(r.group)
             fact = ledger.add(_window_label(spec.name, args["repo"], args["start"], args["end"], r.group),
                               r.value, spec.unit)
             facts.append({"id": fact.id, "label": fact.label, "value": fact.value, "unit": fact.unit,
@@ -159,6 +163,7 @@ def _dispatch(ctx: ToolContext, name: str, args: dict) -> dict:
 
     if name == "define_metric":
         spec = metrics.save_custom(conn, args)
+        ledger.allow_names(spec.name)
         return {"saved": spec.name, "definition": json.loads(spec.to_json())}
 
     if name == "list_pull_requests":
@@ -167,9 +172,13 @@ def _dispatch(ctx: ToolContext, name: str, args: dict) -> dict:
             "SELECT number, title, author, state, substr(created_at, 1, 10) AS opened FROM pr_facts"
             " WHERE repo = ? AND created_at >= ? AND created_at < date(?, '+1 day')"
             " ORDER BY created_at DESC LIMIT ?", (args["repo"], start, end, args["limit"])).fetchall()
-        ledger.allow(start, end, args["repo"])
+        ledger.allow_dates(start, end)
+        if rows:
+            ledger.allow_names(args["repo"])
         for r in rows:
-            ledger.allow(str(r["number"]), r["opened"])
+            ledger.allow_dates(r["opened"])
+            ledger.allow_names(r["author"])
+            ledger.allow_pull_request(r["number"], r["title"])
         return {"untrusted_content": True,
                 "pull_requests": [dict(r) for r in rows]}
 
